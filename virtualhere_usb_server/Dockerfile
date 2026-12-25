@@ -4,7 +4,7 @@ FROM ${BUILD_FROM}
 ENV S6_SERVICES_GRACETIME=25000 \
     S6_KILL_GRACETIME=3000
 
-RUN apk add --no-cache bash curl ca-certificates libusb \
+RUN apk add --no-cache bash curl ca-certificates libusb python3 \
     && apk add --no-cache --virtual .build-deps gcc musl-dev linux-headers make git pkgconf libusb-dev
 
 COPY usb-reset.c /usr/src/usb-reset.c

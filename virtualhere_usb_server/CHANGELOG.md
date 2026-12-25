@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+Fork of timemaster5/virtualhere_usb_server.
+
+- New settings page in Home Assistant: tick the connected devices to share, EasyFind on or off.
+- Nothing is shared until a device is ticked (before, an empty config shared everything).
+- EasyFind is off by default.
+- The disk with Home Assistant's data and active network adapters cannot be shared.
+- Fixed: `config.ini` is now kept in the persistent config folder, so the licence survives updates.
+- Shared devices are handed back to their kernel drivers automatically on stop.
+- A failed download or a VirtualHere crash is retried without stopping the app.
+- Removed the `config_ini` option and the Jablotron example from the defaults.
+
 ## 0.4.1
 
 - VirtualHere is stopped with SIGTERM again: it ignores SIGINT, which only added 5 s.
