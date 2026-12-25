@@ -71,6 +71,14 @@ class Test(unittest.TestCase):
         self.assertEqual(self.ini.read_text(),
                          "License=abc,1,x==\nAllowedDevices=46d/a87,781/5567\nDisableEasyFind=1\n")
 
+    def test_paths_follow_the_ini(self):
+        ui.save_settings({"allowed": ["46d/a87"], "easyfind": False})
+        ui.apply_ini(self.ini)
+        ui.save_settings({"allowed": ["781/5567"], "easyfind": False})
+        self.assertEqual(ui.shared_paths(self.ini), ["1-1.1"])
+        usb(self.root, "1-1.6", "046d", "0a87", "Plugged in later")
+        self.assertEqual(ui.shared_paths(self.ini), ["1-1.1", "1-1.6"])
+
     def request(self, method, path, body=None, kind="application/json"):
         server = ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()

@@ -10,7 +10,7 @@ Fork of timemaster5/virtualhere_usb_server.
 - The disk with Home Assistant's data and active network adapters cannot be shared.
 - Fixed: `config.ini` is now kept in the persistent config folder, so the licence survives updates.
 - Shared devices are handed back to their kernel drivers automatically on stop.
-- A failed download or a VirtualHere crash is retried without stopping the app.
+- A failed download, or a crash of VirtualHere or the settings page, is retried without stopping the app.
 - Removed the `config_ini` option and the Jablotron example from the defaults.
 
 ## 0.4.1

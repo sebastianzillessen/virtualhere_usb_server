@@ -151,6 +151,9 @@ async function poll() {
 
 $("easyfind").onchange = () => { if (draft) { draft.easyfind = $("easyfind").checked; update(); } };
 $("save").onclick = async () => {
+  // A ticked device can become blocked later; its box is disabled, so drop it here.
+  const blocked = new Set(devices.filter(d => d.blocked).map(d => d.id));
+  draft.allowed = draft.allowed.filter(id => !blocked.has(id));
   busy = true; update();
   try {
     const s = await call("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft)});

@@ -3,7 +3,7 @@
 
   vhui.py serve HOST PORT   run the settings page (Home Assistant ingress)
   vhui.py apply INI         write the settings to config.ini; exit 3 = nothing to share
-  vhui.py paths             sysfs names of the connected devices that are shared
+  vhui.py paths INI         sysfs names of the connected devices that config.ini shares
 """
 import json
 import os
@@ -147,6 +147,16 @@ def apply_ini(ini):
     return 0
 
 
+def shared_paths(ini):
+    """Devices VirtualHere was started with; the settings may have changed since."""
+    allowed = set()
+    for line in read(ini).splitlines():
+        name, _, value = line.partition("=")
+        if name.strip().lower() == "alloweddevices":
+            allowed.update(value.strip().split(","))
+    return [d["path"] for d in scan_devices() if d["id"] in allowed]
+
+
 def state():
     settings = load_settings()
     status = read(RUN / "vh-state") or "starting"
@@ -217,11 +227,9 @@ def main(args):
         ThreadingHTTPServer((args[1], int(args[2])), Handler).serve_forever()
     elif args[:1] == ["apply"] and len(args) == 2:
         return apply_ini(Path(args[1]))
-    elif args == ["paths"]:
-        allowed = set(load_settings()["allowed"])
-        for device in scan_devices():
-            if device["id"] in allowed and not device["blocked"]:
-                print(device["path"])
+    elif args[:1] == ["paths"] and len(args) == 2:
+        for path in shared_paths(Path(args[1])):
+            print(path)
     else:
         print(__doc__, file=sys.stderr)
         return 2
