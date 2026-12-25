@@ -1,5 +1,5 @@
 name: VirtualHere USB Server
-version: "0.4.1"
+version: "0.5.0"
 slug: virtualhere_usb_server
 description: Share USB devices over the network using the VirtualHere Linux server.
 url: "https://www.virtualhere.com/usb_server_software"
@@ -20,6 +20,11 @@ privileged:
   - SYS_RAWIO
 
 host_network: true
+ingress: true
+# Host network: let Home Assistant pick a free port.
+ingress_port: 0
+panel_icon: mdi:usb-port
+panel_title: VirtualHere
 usb: true
 udev: true
 
@@ -27,18 +32,9 @@ map:
   - addon_config:rw
 
 options:
-  config_ini: ""
-  usb_reset_devices:
-    - path: ""
-      vendor: "16d6"
-      product: "0008"
-      reset_on_start: false
-      reset_on_stop: true
-      powercycle_on_stop: false
-      powercycle_delay: 5
+  usb_reset_devices: []
 
 schema:
-  config_ini: "str?"
   usb_reset_devices:
     - path: "str?"
       vendor: "str?"

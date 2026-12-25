@@ -2,16 +2,31 @@
 
 ## How to use
 
-1. Install the app.
-2. Optionally paste raw VirtualHere `config.ini` content into the `config_ini` option.
-3. Start the app.
-4. Connect to the server from a VirtualHere client on TCP port `7575`.
+1. Install and start the app.
+2. Open the web UI (**Open web UI**, or **VirtualHere** in the sidebar if you turned that on).
+3. Tick the devices to share, choose whether to use EasyFind, and press **Save**.
+4. On the other computer, open the VirtualHere client. It finds the server by itself; if not,
+   add `<address of Home Assistant>:7575` under **Specify Hubs**.
+
+Nothing is shared until you tick a device: VirtualHere does not start with an empty list,
+because it would then offer every USB device.
+
+Devices are shared by USB ID (vendor/product). Two devices with the same ID can only be
+shared together. The disk that holds Home Assistant's data and an active USB network
+adapter cannot be ticked.
+
+Saving restarts VirtualHere and disconnects its clients.
 
 ## Notes
 
 - The app downloads the official VirtualHere Linux server binary at startup.
 - The binary is selected automatically from the container architecture.
-- `config.ini` is stored in `/addon_configs/<slug>/config.ini` via the `addon_config` map.
+- `config.ini` is stored in the app's config folder (`/addon_configs/<slug>/config.ini`), so a
+  licence survives updates. The app sets `AllowedDevices` and `DisableEasyFind` on every start
+  and leaves all other lines alone. Stop the app before you edit the file.
+- The former `config_ini` option is gone; edit the file instead.
+- On stop, and on every settings change, shared devices get their kernel drivers back. The
+  `usb_reset_devices` option below is only needed for devices that also need a reset.
 - VirtualHere licensing limits depend on the vendor's license terms.
 
 ### Give USB devices back to Home Assistant when VirtualHere stops

@@ -1,15 +1,21 @@
 #!/usr/bin/with-contenv bashio
 set -euo pipefail
 
-CONFIG_DIR="/addon_configs/${HOSTNAME}"
-mkdir -p "$CONFIG_DIR"
+# "addon_config" is mounted at /config; anything elsewhere is lost on an update.
+CONFIG_DIR="/config"
 CONFIG_FILE="$CONFIG_DIR/config.ini"
 BINARY_DIR="/usr/local/bin"
 USB_RESET_BIN="/usr/local/bin/usb-reset"
 UHUBCTL_BIN="/usr/local/bin/uhubctl"
 
+UI_BIN="/usr/local/share/vh-ui/vhui.py"
+STATE_FILE="/run/vh-state"
+RESTART_FILE="/run/vh-restart"
+
 VH_PID=""
+UI_PID=""
 SHUTTING_DOWN="false"
+SHARING="false"
 
 map_arch() {
     local machine
@@ -58,21 +64,6 @@ normalize_usb_id() {
     printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
 
-write_config() {
-    local raw
-    raw="$(bashio::config 'config_ini' || true)"
-
-    if [ -n "$raw" ]; then
-        printf '%s\n' "$raw" > "$CONFIG_FILE"
-        bashio::log.info "Wrote config.ini from app options to $CONFIG_FILE"
-    elif [ ! -f "$CONFIG_FILE" ]; then
-        : > "$CONFIG_FILE"
-        bashio::log.info "Created empty config.ini at $CONFIG_FILE"
-    else
-        bashio::log.info "Using existing config.ini at $CONFIG_FILE"
-    fi
-}
-
 download_binary() {
     local filename url target
     filename="$(map_arch)"
@@ -81,8 +72,12 @@ download_binary() {
 
     if [ ! -x "$target" ]; then
         bashio::log.info "Downloading VirtualHere server binary: ${filename}"
-        curl -fsSL "$url" -o "$target"
-        chmod 0755 "$target"
+        if ! curl -fsSL --retry 3 "$url" -o "${target}.tmp"; then
+            rm -f "${target}.tmp"
+            return 1
+        fi
+        chmod 0755 "${target}.tmp"
+        mv "${target}.tmp" "$target"
     else
         bashio::log.info "Using cached VirtualHere server binary: ${filename}"
     fi
@@ -410,6 +405,109 @@ stop_virtualhere() {
     bashio::log.info "VirtualHere stopped after $((SECONDS - start)) s"
 }
 
+# Gives the kernel drivers back to the devices that were shared, without a reset.
+hand_back_devices() {
+    local path node
+
+    [ "$SHARING" = "true" ] || return 0
+    SHARING="false"
+
+    # Looked up now, not at start: a device may have been plugged in or moved since.
+    for path in $(python3 "$UI_BIN" paths "$CONFIG_FILE"); do
+        if node="$(usb_busdev_node "$path")" && [ -e "$node" ]; then
+            "$USB_RESET_BIN" --connect "$node" >/dev/null 2>&1 || true
+            bashio::log.info "Gave USB device ${path} back to Home Assistant"
+        fi
+    done
+}
+
+set_state() {
+    printf '%s' "$1" > "$STATE_FILE"
+}
+
+start_ui() {
+    local host port
+
+    host="$(bashio::addon.ip_address)"
+    port="$(bashio::addon.ingress_port)"
+    bashio::log.info "Starting the settings page"
+    python3 "$UI_BIN" serve "$host" "$port" &
+    UI_PID="$!"
+}
+
+# Without the settings page nobody could ask for a restart, so every wait loop checks it.
+ensure_ui() {
+    if ! kill -0 "$UI_PID" 2>/dev/null; then
+        bashio::log.warning "The settings page stopped, starting it again"
+        sleep 2
+        start_ui
+    fi
+}
+
+# Waits up to $1 seconds, or until the settings page asks for a restart.
+wait_for_change() {
+    local waited=0
+
+    while [ "$waited" -lt "$1" ] && [ ! -e "$RESTART_FILE" ]; do
+        ensure_ui
+        sleep 1
+        waited=$((waited + 1))
+    done
+}
+
+# Reads the settings, runs VirtualHere, and returns when it has to be started again.
+run_once() {
+    local bin result=0
+
+    rm -f "$RESTART_FILE"
+    python3 "$UI_BIN" apply "$CONFIG_FILE" || result="$?"
+    if [ "$result" -eq 3 ]; then
+        set_state no_devices
+        bashio::log.warning "No device ticked, so VirtualHere is not started. Open the web UI to choose."
+        while [ ! -e "$RESTART_FILE" ]; do
+            ensure_ui
+            sleep 1
+        done
+        return 0
+    elif [ "$result" -ne 0 ]; then
+        bashio::log.error "Could not write ${CONFIG_FILE}"
+        wait_for_change 30
+        return 0
+    fi
+
+    set_state starting
+    if ! bin="$(download_binary)"; then
+        set_state download_failed
+        bashio::log.error "Could not download VirtualHere, trying again in 30 s"
+        wait_for_change 30
+        return 0
+    fi
+
+    bashio::log.info "Starting VirtualHere USB Server ($(grep '^AllowedDevices=' "$CONFIG_FILE"))"
+    SHARING="true"
+    "$bin" -c "$CONFIG_FILE" &
+    VH_PID="$!"
+    set_state running
+
+    while kill -0 "$VH_PID" 2>/dev/null && [ ! -e "$RESTART_FILE" ]; do
+        ensure_ui
+        sleep 1
+    done
+
+    if [ -e "$RESTART_FILE" ]; then
+        bashio::log.info "Settings changed, restarting VirtualHere"
+        stop_virtualhere
+        hand_back_devices
+    else
+        set_state stopped
+        bashio::log.warning "VirtualHere exited by itself, starting it again in 5 s"
+        wait "$VH_PID" 2>/dev/null || true
+        hand_back_devices
+        wait_for_change 5
+    fi
+    VH_PID=""
+}
+
 shutdown() {
     if [ "$SHUTTING_DOWN" = "true" ]; then
         return 0
@@ -421,9 +519,11 @@ shutdown() {
 
     local start="$SECONDS"
 
+    [ -z "$UI_PID" ] || kill "$UI_PID" 2>/dev/null || true
     stop_virtualhere
 
     bashio::log.info "Running USB actions after VirtualHere stopped"
+    hand_back_devices
     reset_usb_devices stop
 
     bashio::log.info "VirtualHere USB Server stopped; shutdown took $((SECONDS - start)) s"
@@ -431,26 +531,15 @@ shutdown() {
 }
 
 main() {
-    local bin
-
     trap shutdown SIGTERM SIGINT SIGHUP EXIT
 
-    write_config
-    bin="$(download_binary)"
-
+    set_state starting
+    start_ui
     reset_usb_devices start
 
-    bashio::log.info "Starting VirtualHere USB Server"
-
-    "$bin" -c "$CONFIG_FILE" &
-    VH_PID="$!"
-
-    wait "$VH_PID" || true
-
-    if [ "$SHUTTING_DOWN" != "true" ]; then
-        bashio::log.info "VirtualHere USB Server exited"
-        shutdown
-    fi
+    while true; do
+        run_once
+    done
 }
 
 main "$@"

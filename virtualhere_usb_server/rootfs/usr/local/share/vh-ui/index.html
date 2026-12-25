@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VirtualHere USB Server</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f7;--card:#fff;--text:#1b2327;--soft:#59666d;--line:#dbe1e4;--accent:#00719c;--on:#fff;--warn:#8a5200;--bad:#b3261e;--ok:#1d7a3e}
+@media (prefers-color-scheme:dark){:root{--bg:#111416;--card:#1c2023;--text:#e6eaec;--soft:#9eabb2;--line:#343b40;--accent:#4fc0ea;--on:#06202b;--warn:#f0b765;--bad:#ff9a91;--ok:#7bd69a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:16px 16px 96px}
+h1{font-size:1.35rem;margin:8px 0 4px}
+h2{font-size:1.05rem;margin:0 0 4px}
+p{margin:0}
+.soft{color:var(--soft);font-size:.9rem}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:16px}
+.row{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--line);cursor:pointer}
+#devices{margin-top:12px}
+.row input{width:22px;height:22px;margin:1px 0 0;accent-color:var(--accent);flex:none}
+.row div{min-width:0;overflow-wrap:anywhere}
+.row.off{cursor:default}
+.warn{color:var(--warn);font-size:.9rem}
+.bad{color:var(--bad)}
+.ok{color:var(--ok)}
+#easyrow{border:0;padding:0}
+footer{position:fixed;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+footer>div{max-width:608px;margin:auto;display:flex;gap:12px;align-items:center;justify-content:space-between}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:11px 22px;background:var(--accent);color:var(--on);cursor:pointer;flex:none}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <h1>VirtualHere USB Server</h1>
+  <p id="status" role="status">Loading…</p>
+  <section>
+    <h2>Shared devices</h2>
+    <p class="soft">Only ticked devices are offered on your network. While another computer uses one, Home Assistant can't.</p>
+    <div id="devices"></div>
+  </section>
+  <section>
+    <label class="row" id="easyrow">
+      <input id="easyfind" type="checkbox">
+      <div><h2>EasyFind</h2>
+      <p class="soft">Lets clients reach this server over the internet through VirtualHere's service, with an ID and PIN. Leave it off if you only use it at home or over a VPN.</p></div>
+    </label>
+  </section>
+</main>
+<footer><div><p id="message" class="soft" role="status"></p><button id="save" disabled>Save</button></div></footer>
+<script>
+const $ = id => document.getElementById(id);
+const BLOCKED = {
+  system_disk: "Can't be shared: Home Assistant stores its data on this disk.",
+  network: "Can't be shared: this is an active network connection."
+};
+const WARNING = {
+  storage: "Storage device. Unmount it in Home Assistant before you share it.",
+  serial: "Serial device. If this is your Zigbee, Z-Wave or Thread stick, Home Assistant loses it while it is in use elsewhere.",
+  bluetooth: "Wireless adapter. Home Assistant loses it while it is in use elsewhere."
+};
+let saved = null, draft = null, devices = [], busy = false, drawn = "";
+
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;
+  return node;
+};
+const key = s => JSON.stringify([[...s.allowed].sort(), s.easyfind]);
+const dirty = () => key(saved) !== key(draft);
+
+function drawDevices() {
+  const rows = new Map();
+  for (const d of devices) {
+    const row = rows.get(d.id) || {...d, paths: []};
+    row.paths.push(d.path);
+    row.blocked = row.blocked || d.blocked;
+    rows.set(d.id, row);
+  }
+  for (const id of new Set([...saved.allowed, ...draft.allowed]))
+    if (!rows.has(id)) rows.set(id, {id, name: "Not connected", paths: []});
+  const signature = JSON.stringify([...rows.values()]);
+  if (signature === drawn) return;
+  drawn = signature;
+  const list = $("devices");
+  list.replaceChildren();
+  if (!rows.size) list.append(el("p", "soft", "No USB devices found. Plug one in and it shows up here."));
+  for (const d of rows.values()) {
+    const row = el("label", "row" + (d.blocked ? " off" : ""));
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = draft.allowed.includes(d.id) && !d.blocked;
+    box.disabled = !!d.blocked;
+    box.onchange = () => {
+      draft.allowed = draft.allowed.filter(id => id !== d.id);
+      if (box.checked) draft.allowed.push(d.id);
+      update();
+    };
+    const text = el("div");
+    text.append(el("p", "", d.name));
+    text.append(el("p", "soft", [d.maker, "ID " + d.id, d.paths.length ? "USB port " + d.paths.join(", ") : ""].filter(Boolean).join(" · ")));
+    if (d.paths.length > 1) text.append(el("p", "warn", d.paths.length + " devices with the same ID. They can only be shared together."));
+    if (d.blocked) text.append(el("p", "soft", BLOCKED[d.blocked]));
+    else if (d.warning) text.append(el("p", "warn", WARNING[d.warning]));
+    row.append(box, text);
+    list.append(row);
+  }
+}
+
+function drawStatus(s) {
+  const [cls, text] = {
+    running: ["ok", "Running"],
+    no_devices: ["warn", "Not running: tick at least one device and save."],
+    download_failed: ["bad", "Couldn't download VirtualHere. Check the internet connection; trying again shortly."],
+    stopped: ["bad", "VirtualHere stopped. Starting it again…"]
+  }[s.status] || ["soft", "Starting…"];
+  $("status").className = cls;
+  $("status").textContent = text;
+}
+
+function update() { $("save").disabled = busy || !dirty(); $("message").className = "soft"; $("message").textContent = dirty() ? "Saving restarts the server and disconnects clients." : ""; }
+
+function show(s, reset) {
+  devices = s.devices;
+  if (reset || !saved || !dirty()) {
+    saved = s.settings;
+    draft = structuredClone(saved);
+    drawn = "";
+    $("easyfind").checked = draft.easyfind;
+  }
+  drawDevices();
+  drawStatus(s);
+}
+
+async function call(path, options) {
+  const response = await fetch(path, options);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "Home Assistant can't reach the app.");
+  return body;
+}
+
+async function poll() {
+  if (!busy) {
+    try { const s = await call("api/state"); if (!busy) show(s); }
+    catch (e) { $("status").className = "bad"; $("status").textContent = "No connection to the app."; }
+  }
+  setTimeout(poll, 3000);
+}
+
+$("easyfind").onchange = () => { if (draft) { draft.easyfind = $("easyfind").checked; update(); } };
+$("save").onclick = async () => {
+  // A ticked device can become blocked later; its box is disabled, so drop it here.
+  const blocked = new Set(devices.filter(d => d.blocked).map(d => d.id));
+  draft.allowed = draft.allowed.filter(id => !blocked.has(id));
+  busy = true; update();
+  try {
+    const s = await call("api/settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(draft)});
+    show(s, true);
+    busy = false; update();
+    $("message").textContent = "Saved.";
+  } catch (e) {
+    busy = false; update();
+    $("message").className = "bad";
+    $("message").textContent = e.message;
+  }
+};
+poll();
+</script>
+</body>
+</html>
